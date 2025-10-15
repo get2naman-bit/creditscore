@@ -304,6 +304,53 @@ async def login(credentials: UserLogin):
     
     return TokenResponse(token=token, user=user_obj)
 
+# Borrower Auth Routes
+@api_router.post("/borrower/register", response_model=TokenResponse)
+async def borrower_register(data: BeneficiaryCreate):
+    # Check if borrower exists
+    existing = await db.beneficiaries.find_one({"email": data.email if hasattr(data, 'email') else None}, {"_id": 0})
+    
+    # Create beneficiary account
+    beneficiary = Beneficiary(**data.model_dump())
+    beneficiary_dict = beneficiary.model_dump()
+    beneficiary_dict['email'] = data.email if hasattr(data, 'email') else f"{data.name.lower().replace(' ', '')}@borrower.com"
+    beneficiary_dict['password'] = hash_password(data.password if hasattr(data, 'password') else 'password123')
+    beneficiary_dict['created_at'] = beneficiary_dict['created_at'].isoformat()
+    beneficiary_dict['repayment_history'] = [
+        {**r, 'payment_date': r['payment_date'].isoformat()} 
+        for r in beneficiary_dict['repayment_history']
+    ]
+    
+    await db.beneficiaries.insert_one(beneficiary_dict)
+    token = create_token(beneficiary.id)
+    
+    return TokenResponse(token=token, user=User(id=beneficiary.id, username=beneficiary.name, email=beneficiary_dict['email']))
+
+@api_router.post("/borrower/login")
+async def borrower_login(credentials: UserLogin):
+    beneficiary = await db.beneficiaries.find_one({"email": credentials.email}, {"_id": 0})
+    if not beneficiary or not verify_password(credentials.password, beneficiary.get('password', '')):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    token = create_token(beneficiary['id'])
+    return TokenResponse(
+        token=token, 
+        user=User(id=beneficiary['id'], username=beneficiary['name'], email=beneficiary['email'])
+    )
+
+# Borrower Dashboard Routes
+@api_router.get("/borrower/me")
+async def get_borrower_profile(current_user: User = Depends(get_current_user)):
+    beneficiary = await db.beneficiaries.find_one({"id": current_user.id}, {"_id": 0})
+    if not beneficiary:
+        raise HTTPException(status_code=404, detail="Borrower profile not found")
+    return beneficiary
+
+@api_router.get("/borrower/my-loans")
+async def get_borrower_loans(current_user: User = Depends(get_current_user)):
+    loans = await db.loan_applications.find({"beneficiary_id": current_user.id}, {"_id": 0}).to_list(100)
+    return loans
+
 # Beneficiary Routes
 @api_router.get("/beneficiaries", response_model=List[Beneficiary])
 async def get_beneficiaries(current_user: User = Depends(get_current_user)):
